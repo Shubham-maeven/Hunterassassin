@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stealth Assassin</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #1a1a1a;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            color: white;
+            font-family: monospace;
+        }
+        canvas {
+            background-color: #3b2f2f; /* Dark dirt floor */
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+        }
+        #ui {
+            position: absolute;
+            top: 20px;
+            font-size: 24px;
+            font-weight: bold;
+            text-shadow: 2px 2px 0 #000;
+            pointer-events: none;
+        }
+        #healthBarContainer {
+            width: 200px;
+            height: 20px;
+            background: #333;
+            border: 3px solid #000;
+            margin-top: 5px;
+        }
+        #healthBar {
+            width: 100%;
+            height: 100%;
+            background: #ff3333;
+            transition: width 0.1s;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <div>HEALTH: <span id="hpText">100</span></div>
+        <div id="healthBarContainer"><div id="healthBar"></div></div>
+        <div id="message" style="margin-top: 20px; color: yellow; text-align: center; font-size: 32px;"></div>
+    </div>
+
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+const TILE_SIZE = 40;
+const COLS = canvas.width / TILE_SIZE;
+const ROWS = canvas.height / TILE_SIZE;
+
+// 1 = Wall (Grey Stone), 0 = Floor (Dark Dirt)
+const map = [
+    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+    [1,0,0,0,0,0,1,0,0,0,0,0,0,0,1,0,0,0,0,1],
+    [1,0,1,1,1,0,1,0,1,1,1,1,1,0,1,0,1,1,0,1],
+    [1,0,1,0,0,0,0,0,0,0,0,0,1,0,0,0,0,1,0,1],
+    [1,0,1,0,1,1,1,1,1,1,1,0,1,1,1,1,0,1,0,1],
+    [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+    [1,1,1,0,1,1,1,1,0,1,1,1,1,0,1,1,1,1,1,1],
+    [1,0,0,0,1,0,0,0,0,0,0,0,1,0,0,0,0,0,0,1],
+    [1,0,1,0,1,0,1,1,1,1,1,0,1,0,1,1,1,1,0,1],
+    [1,0,1,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0,0,1],
+    [1,0,1,1,1,1,1,0,1,0,1,1,1,1,1,0,1,1,1,1],
+    [1,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,1],
+    [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+];
+
+// Player Setup
+let player = {
+    x: 1.5 * TILE_SIZE,
+    y: 1.5 * TILE_SIZE,
+    radius: TILE_SIZE / 3,
+    speed: 3,
+    health: 100,
+    path: [],
+    colorBody: '#00aaaa', // Cyan
+    colorHead: '#0055ff'  // Blue
+};
+
+// Enemy (Zombie) Setup
+let zombie = {
+    x: 18.5 * TILE_SIZE,
+    y: 1.5 * TILE_SIZE,
+    radius: TILE_SIZE / 3,
+    speed: 1.5,
+    patrolPoints: [{r: 1, c: 18}, {r: 11, c: 18}],
+    currentPoint: 1,
+    state: 'patrol', // 'patrol' or 'alert'
+    angle: Math.PI / 2,
+    fov: Math.PI / 2, // 90 degrees
+    sightRange: 200,
+    colorBody: '#55aa00', // Green
+    colorClothes: '#5500aa' // Purple
+};
+
+let gameState = 'playing';
+
+// --- A* Pathfinding Logic ---
+function heuristic(a, b) { return Math.abs(a.c - b.c) + Math.abs(a.r - b.r); }
+
+function getNeighbors(node) {
+    let dirs = [[0,1], [1,0], [0,-1], [-1,0]];
+    let result = [];
+    for (let d of dirs) {
+        let r = node.r + d[0], c = node.c + d[1];
+        if (r >= 0 && r < ROWS && c >= 0 && c < COLS && map[r][c] === 0) {
+            result.push({r, c});
+        }
+    }
+    return result;
+}
+
+function findPath(startPos, targetPos) {
+    let start = { r: Math.floor(startPos.y / TILE_SIZE), c: Math.floor(startPos.x / TILE_SIZE) };
+    let end = { r: Math.floor(targetPos.y / TILE_SIZE), c: Math.floor(targetPos.x / TILE_SIZE) };
+    
+    if (map[end.r][end.c] === 1) return [];
+
+    let openSet = [start];
+    let cameFrom = new Map();
+    let gScore = new Map();
+    gScore.set(`${start.r},${start.c}`, 0);
+
+    while (openSet.length > 0) {
+        openSet.sort((a, b) => (gScore.get(`${a.r},${a.c}`) + heuristic(a, end)) - (gScore.get(`${b.r},${b.c}`) + heuristic(b, end)));
+        let current = openSet.shift();
+
+        if (current.r === end.r && current.c === end.c) {
+            let path = [];
+            let curr = current;
+            while (cameFrom.has(`${curr.r},${curr.c}`)) {
+                path.push({ x: curr.c * TILE_SIZE + TILE_SIZE/2, y: curr.r * TILE_SIZE + TILE_SIZE/2 });
+                curr = cameFrom.get(`${curr.r},${curr.c}`);
+            }
+            return path.reverse();
+        }
+
+        for (let neighbor of getNeighbors(current)) {
+            let tentative_gScore = gScore.get(`${current.r},${current.c}`) + 1;
+            let neighborKey = `${neighbor.r},${neighbor.c}`;
+            if (!gScore.has(neighborKey) || tentative_gScore < gScore.get(neighborKey)) {
+                cameFrom.set(neighborKey, current);
+                gScore.set(neighborKey, tentative_gScore);
+                if (!openSet.find(n => n.r === neighbor.r && n.c === neighbor.c)) openSet.push(neighbor);
+            }
+        }
+    }
+    return [];
+}
+
+// --- Input (Tap to Move) ---
+canvas.addEventListener('mousedown', (e) => {
+    if (gameState !== 'playing') return;
+    const rect = canvas.getBoundingClientRect();
+    const targetX = e.clientX - rect.left;
+    const targetY = e.clientY - rect.top;
+    player.path = findPath(player, {x: targetX, y: targetY});
+});
+
+// --- Line of Sight (Raycast) ---
+function checkLineOfSight(x1, y1, x2, y2) {
+    let dx = x2 - x1, dy = y2 - y1;
+    let dist = Math.hypot(dx, dy);
+    let steps = dist / 5;
+    for (let i = 0; i <= steps; i++) {
+        let cx = x1 + (dx * i) / steps;
+        let cy = y1 + (dy * i) / steps;
+        let c = Math.floor(cx / TILE_SIZE);
+        let r = Math.floor(cy / TILE_SIZE);
+        if (map[r][c] === 1) return false; // Hit a wall
+    }
+    return true; // Clear path
+}
+
+// --- Update Logic ---
+function update() {
+    if (gameState !== 'playing') return;
+
+    // Move Player along path
+    if (player.path.length > 0) {
+        let target = player.path[0];
+        let dx = target.x - player.x;
+        let dy = target.y - player.y;
+        let dist = Math.hypot(dx, dy);
+        if (dist < player.speed) {
+            player.x = target.x; player.y = target.y;
+            player.path.shift();
+        } else {
+            player.x += (dx / dist) * player.speed;
+            player.y += (dy / dist) * player.speed;
+        }
+    }
+
+    // Enemy AI & Vision Math
+    let distToPlayer = Math.hypot(player.x - zombie.x, player.y - zombie.y);
+    let angleToPlayer = Math.atan2(player.y - zombie.y, player.x - zombie.x);
+    
+    // Normalize angles for comparison
+    let angleDiff = Math.abs(angleToPlayer - zombie.angle);
+    if (angleDiff > Math.PI) angleDiff = (Math.PI * 2) - angleDiff;
+
+    // Check if player is in vision cone AND not behind a wall
+    let canSeePlayer = (distToPlayer < zombie.sightRange && angleDiff < zombie.fov / 2 && checkLineOfSight(zombie.x, zombie.y, player.x, player.y));
+
+    if (canSeePlayer) {
+        zombie.state = 'alert';
+    }
+
+    if (zombie.state === 'alert') {
+        // Chase Player
+        zombie.angle = angleToPlayer;
+        let dx = player.x - zombie.x;
+        let dy = player.y - zombie.y;
+        
+        // Simple move towards player (with basic wall slide prevention)
+        let nextX = zombie.x + (dx / distToPlayer) * zombie.speed * 1.5;
+        let nextY = zombie.y + (dy / distToPlayer) * zombie.speed * 1.5;
+        if (map[Math.floor(nextY/TILE_SIZE)][Math.floor(nextX/TILE_SIZE)] === 0) {
+            zombie.x = nextX;
+            zombie.y = nextY;
+        }
+        
+        // Combat: Deal damage
+        if (distToPlayer < player.radius + zombie.radius + 10) {
+            player.health -= 10 / 60; // 10 damage per second (assuming 60fps)
+            document.getElementById('hpText').innerText = Math.ceil(player.health);
+            document.getElementById('healthBar').style.width = Math.max(0, player.health) + '%';
+            if (player.health <= 0) {
+                gameState = 'gameover';
+                document.getElementById('message').innerText = "GAME OVER! You were caught.";
+                document.getElementById('message').style.color = "red";
+            }
+        }
+    } else {
+        // Patrol
+        let targetPt = zombie.patrolPoints[zombie.currentPoint];
+        let targetX = targetPt.c * TILE_SIZE + TILE_SIZE/2;
+        let targetY = targetPt.r * TILE_SIZE + TILE_SIZE/2;
+        let dx = targetX - zombie.x;
+        let dy = targetY - zombie.y;
+        let dist = Math.hypot(dx, dy);
+        
+        zombie.angle = Math.atan2(dy, dx);
+
+        if (dist < zombie.speed) {
+            zombie.currentPoint = (zombie.currentPoint + 1) % zombie.patrolPoints.length;
+        } else {
+            zombie.x += (dx / dist) * zombie.speed;
+            zombie.y += (dy / dist) * zombie.speed;
+        }
+
+        // Sneak Attack Win Condition (Touch from behind while not alert)
+        if (distToPlayer < player.radius + zombie.radius + 5) {
+            gameState = 'win';
+            document.getElementById('message').innerText = "ASSASSINATION SUCCESSFUL!";
+            document.getElementById('message').style.color = "lime";
+        }
+    }
+}
+
+// --- Draw Logic ---
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Draw Map
+    for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+            if (map[r][c] === 1) {
+                ctx.fillStyle = '#666'; // Grey Stone Wall
+                ctx.fillRect(c * TILE_SIZE, r * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+                ctx.strokeStyle = '#444';
+                ctx.strokeRect(c * TILE_SIZE, r * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+            }
+        }
+    }
+
+    if (gameState !== 'win') {
+        // Draw Zombie Vision Cone
+        ctx.beginPath();
+        ctx.moveTo(zombie.x, zombie.y);
+        ctx.arc(zombie.x, zombie.y, zombie.sightRange, zombie.angle - zombie.fov/2, zombie.angle + zombie.fov/2);
+        ctx.lineTo(zombie.x, zombie.y);
+        ctx.fillStyle = zombie.state === 'alert' ? 'rgba(255, 0, 0, 0.4)' : 'rgba(255, 255, 0, 0.3)';
+        ctx.fill();
+
+        // Draw Zombie (Minecraft Style Blocky)
+        ctx.save();
+        ctx.translate(zombie.x, zombie.y);
+        ctx.rotate(zombie.angle);
+        ctx.fillStyle = zombie.colorClothes;
+        ctx.fillRect(-10, -15, 20, 30); // Body
+        ctx.fillStyle = zombie.colorBody;
+        ctx.fillRect(-8, -8, 16, 16);   // Head
+        ctx.fillRect(10, -10, 8, 8);    // Arms reaching out
+        ctx.fillRect(10, 2, 8, 8);
+        ctx.restore();
+    }
+
+    if (gameState !== 'gameover') {
+        // Draw Player Target Path Line
+        if (player.path.length > 0) {
+            ctx.beginPath();
+            ctx.moveTo(player.x, player.y);
+            for(let p of player.path) ctx.lineTo(p.x, p.y);
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+        }
+
+        // Draw Player (Minecraft Style Blocky)
+        ctx.save();
+        ctx.translate(player.x, player.y);
+        // Rotate player to face movement direction
+        if (player.path.length > 0) {
+            let moveAngle = Math.atan2(player.path[0].y - player.y, player.path[0].x - player.x);
+            ctx.rotate(moveAngle);
+        }
+        ctx.fillStyle = player.colorBody;
+        ctx.fillRect(-10, -15, 20, 30); // Shoulders/Body
+        ctx.fillStyle = player.colorHead;
+        ctx.fillRect(-8, -8, 16, 16);   // Head
+        ctx.restore();
+    }
+}
+
+// --- Main Loop ---
+function loop() {
+    update();
+    draw();
+    requestAnimationFrame(loop);
+}
+
+loop();
+</script>
+</body>
+</html>
